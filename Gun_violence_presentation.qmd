@@ -1,0 +1,293 @@
+---
+title: "Socioeconomic and Demographic Drivers of U.S. Gun Violence (2014–2023)"
+subtitle: "A State-Level Analysis of Incident Rates, Casualties, and Domestic Violence"
+author: "Aerolyn Posthumus & Natasha Vaughn"
+institute: "STA 518: Computing and Graphics in R"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    smaller: false
+    transition: fade
+    fig-width: 9
+    fig-height: 5
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(lubridate)
+library(maps)
+library(broom)
+library(plotly)
+
+gun_violence <- read_csv("gun_violence_geo.csv")
+census_data <- read_csv("census_data_state.csv")
+
+gun_state_year_day <- gun_violence |>
+  mutate(
+    domestic_violence = case_when(
+      is.na(incident_characteristics) ~ NA_integer_,
+      str_detect(incident_characteristics, regex("domestic violence", ignore_case = TRUE)) ~ 1L,
+      TRUE ~ 0L
+    ),
+    year = year(date),
+    day_of_week = wday(date, label = TRUE, abbr = FALSE, week_start = 1),
+    state_clean = str_trim(state)
+  ) |>
+  group_by(state_clean, year, day_of_week) |>
+  summarise(
+    total_incidents = n(),
+    dv_incidents = sum(domestic_violence, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+merged_gun_census <- gun_state_year_day |>
+  inner_join(
+    census_data |> mutate(state_clean = str_trim(county_state)),
+    by = c("state_clean", "year")
+  )
+```
+
+## Research Questions & Data Sources
+
+* **Data:** 389,850 Gun Violence Archive incidents merged with U.S. Census ACS estimates (2014–2019, 2021–2023).
+
+* **Questions:** How do poverty, day of week, and geography shape U.S. gun violence rates?
+
+::: {.notes}
+Speaker: Aerolyn (~1 min). Introduce the two datasets, explain why 2020 was excluded (unavailable matched ACS estimates), and note that all counts were population-adjusted per 100,000 residents.
+:::
+
+## Data Cleaning & Missingness
+
+* **99.8% Missing County IDs:** Resolved via state-level aggregation (`state` 100% complete).
+* **81.3% Missing Business/School:** Left un-imputed; may reflect non-business/school locations.
+* **Feature Engineering:** Classified domestic violence incidents (`stringr`) and extracted weekday (`lubridate`).
+
+::: {.notes}
+Speaker: Aerolyn (~1 min). Explain how incident characteristics were parsed for domestic violence and why high county missingness motivated state-level aggregation rather than imputation.
+:::
+
+## Geographic Disparities: Overall vs. Domestic Violence
+
+:::: {.columns}
+
+::: {.column width="50%"}
+```{r}
+
+us_map <- map_data("state")
+
+plot1 <- merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(total_incidents = sum(total_incidents), population = first(population), .groups = "drop") |>
+  group_by(state_clean) |>
+  summarise(incident_rate = sum(total_incidents) / sum(population) * 100000, .groups = "drop") |>
+  mutate(state = str_to_lower(state_clean)) |>
+  right_join(us_map, by = c("state" = "region")) |>
+  arrange(order) |>
+  ggplot(aes(x = long, y = lat, group = group, fill = incident_rate)) +
+  geom_polygon(color = "white", linewidth = 0.3) +
+  scale_fill_gradient(low = "#fee5d9", high = "#a50f15", limits = c(0, 35), oob = scales::squish, na.value = "grey90") +
+  labs(title = "Overall Gun Violence Rate", fill = "Per 100k") +
+  theme_void(base_size = 16) +
+  theme(plot.title = element_text(face = "bold"))
+
+# Left column (Overall Gun Violence Rate)
+ggplotly(plot1, width = 480, height = 290) |>
+  layout(margin = list(l = 0, r = 0, t = 50, b = 0))
+```
+:::
+
+::: {.column width="50%"}
+```{r}
+
+
+plot2 <- merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(dv_incidents = sum(dv_incidents), population = first(population), .groups = "drop") |>
+  group_by(state_clean) |>
+  summarise(dv_rate = sum(dv_incidents) / sum(population) * 100000, .groups = "drop") |>
+  mutate(state = str_to_lower(state_clean)) |>
+  right_join(us_map, by = c("state" = "region")) |>
+  arrange(order) |>
+  ggplot(aes(x = long, y = lat, group = group, fill = dv_rate)) +
+  geom_polygon(color = "white", linewidth = 0.3) +
+  scale_fill_gradient(low = "#E4D5F0", high = "#562285", na.value = "grey90") +
+  labs(title = "Domestic Violence Gun Rate", fill = "Per 100k") +
+  theme_void(base_size = 16) +
+  theme(plot.title = element_text(face = "bold"))
+
+# Right column (Domestic Violence Gun Rate)
+ggplotly(plot2, width = 480, height = 290) |>
+  layout(margin = list(l = 0, r = 0, t = 50, b = 0))
+```
+:::
+
+::::
+
+* **Overall:** Highest in D.C. (74.34), Louisiana (30.15), and Illinois (26.76).
+* **Domestic Violence:** Concentrated in the Deep South (Mississippi: 2.06; Alabama: 1.86).
+
+::: {.notes}
+Speaker: Natasha (~1.5 min). Contrast the two maps—D.C., Louisiana, and Illinois lead in overall gun violence, whereas domestic violence-related gun incidents concentrate in southern states.
+:::
+
+## Temporal Patterns: The Weekend Surge
+
+```{r}
+#| fig-height: 4.3
+merged_gun_census |>
+  left_join(
+    tibble(date = seq(as.Date("2014-01-01"), as.Date("2023-12-31"), by = "day")) |>
+      mutate(year = year(date), day_of_week = wday(date, label = TRUE, abbr = FALSE, week_start = 1)) |>
+      count(year, day_of_week, name = "number_of_days"),
+    by = c("year", "day_of_week")
+  ) |>
+  group_by(day_of_week) |>
+  summarise(daily_incident_rate = sum(total_incidents) / sum(population * number_of_days) * 100000, .groups = "drop") |>
+  mutate(day_type = if_else(day_of_week %in% c("Saturday", "Sunday"), "Weekend", "Weekday")) |>
+  ggplot(aes(x = day_of_week, y = daily_incident_rate, fill = day_type)) +
+  geom_col(width = 0.75) +
+  scale_fill_manual(values = c("Weekday" = "#0072B2", "Weekend" = "#D55E00")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(
+    title = "Daily Gun Violence Rate by Day of the Week",
+    x = NULL,
+    y = "Incidents per 100,000 person-days",
+    fill = NULL
+  ) +
+  theme_minimal(base_size = 18) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+
+* **Overall Gun Violence:** Jumps **36%** from Thursday (0.028) to Sunday (0.038).
+* **Domestic Violence:** Remains steady across all seven days of the week.
+
+::: {.notes}
+Speaker: Natasha (~1 min). Highlight that overall gun violence escalates sharply on Saturday and Sunday, whereas domestic violence-related incidents remain consistent throughout the week.
+:::
+
+## Socioeconomic Disparities: Poverty Quartiles
+
+```{r}
+#| fig-height: 4.3
+merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(dv_incidents = sum(dv_incidents), population = first(population), prop_poverty = first(prop_poverty), .groups = "drop") |>
+  mutate(dv_rate = dv_incidents / population * 100000) |>
+  group_by(year) |>
+  mutate(
+    poverty_group = factor(
+      ntile(prop_poverty, 4),
+      levels = 1:4,
+      labels = c("Lowest Poverty", "Lower-Middle", "Upper-Middle", "Highest Poverty")
+    )
+  ) |>
+  ungroup() |>
+  ggplot(aes(x = poverty_group, y = dv_rate, fill = poverty_group)) +
+  geom_boxplot(alpha = 0.85, outlier.alpha = 0.5) +
+  scale_fill_viridis_d(end = 0.9) +
+  labs(
+    title = "Domestic Violence Gun Incidents",
+    subtitle = "by State Poverty Quartile",
+    x = NULL,
+    y = "Annual incidents per 100,000"
+  ) +
+  theme_minimal(base_size = 18) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "none")
+```
+
+* **Highest vs. Lowest Poverty:** Overall gun violence is **2.5×** higher (19.90 vs. 8.10); domestic violence is **2.9×** higher (1.33 vs. 0.46).
+
+::: {.notes}
+Speaker: Natasha (~1.5 min). Walk through the upward shift in both median and spread across poverty quartiles.
+:::
+
+## Monte Carlo Randomization Test
+
+```{r}
+#| fig-height: 4.2
+set.seed(2004)
+
+perm_data <- merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(total_incidents = sum(total_incidents), population = first(population), prop_poverty = first(prop_poverty), .groups = "drop") |>
+  mutate(incident_rate = total_incidents / population * 100000) |>
+  group_by(year) |>
+  mutate(
+    poverty_group = factor(
+      ntile(prop_poverty, 4),
+      levels = 1:4,
+      labels = c("Lowest Poverty", "Lower-Middle Poverty", "Upper-Middle Poverty", "Highest Poverty")
+    )
+  ) |>
+  ungroup() |>
+  filter(poverty_group %in% c("Lowest Poverty", "Highest Poverty")) |>
+  mutate(poverty_group = fct_relevel(poverty_group, "Highest Poverty", "Lowest Poverty"))
+
+obs_stat <- t.test(incident_rate ~ poverty_group, data = perm_data, alternative = "two.sided")$statistic
+
+n_permutations <- 10000
+permutation_statistics <- vector(length = n_permutations)
+for (p in 1:n_permutations) {
+  permutation_statistics[p] <- t.test(
+    incident_rate ~ poverty_group,
+    alternative = "two.sided",
+    data = perm_data |> mutate(poverty_group = sample(poverty_group, replace = FALSE))
+  ) |>
+    broom::tidy() |>
+    pull(statistic)
+}
+
+cutoffs <- quantile(permutation_statistics, probs = c(0.025, 0.975))
+
+tibble(value = permutation_statistics) |>
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 40, fill = "#56B4E9", color = "white") +
+  geom_vline(aes(xintercept = cutoffs[1], color = "Cutoff (α = 0.05)", linetype = "Cutoff (α = 0.05)"), linewidth = 1) +
+  geom_vline(aes(xintercept = cutoffs[2], color = "Cutoff (α = 0.05)", linetype = "Cutoff (α = 0.05)"), linewidth = 1) +
+  geom_vline(aes(xintercept = obs_stat, color = "Observed t-statistic", linetype = "Observed t-statistic"), linewidth = 1.2) +
+  scale_color_manual(values = c("Observed t-statistic" = "#D55E00", "Cutoff (α = 0.05)" = "#009E73")) +
+  scale_linetype_manual(values = c("Observed t-statistic" = "solid", "Cutoff (α = 0.05)" = "dotted")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Randomization Null Distribution (10,000 Permutations)",
+    x = "Two-sample t-test statistic",
+    y = "Frequency",
+    color = NULL,
+    linetype = NULL
+  ) +
+  theme_minimal(base_size = 18) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+
+* **Hypotheses:** $H_0: \mu_{\text{High}} - \mu_{\text{Low}} = 0$ vs. $H_A: \mu_{\text{High}} - \mu_{\text{Low}} \neq 0$
+* **Result:** Observed gap of **11.80** per 100,000 ($p < 0.0001$); reject $H_0$.
+
+::: {.notes}
+Speaker: Aerolyn (~1.5 min). Explain that because state rates are right-skewed, we used 10,000 random label shuffles to model pure chance without assuming normality, rejecting H0 at alpha = 0.05.
+:::
+
+## Key Takeaways & Limitations
+
+* **Takeaways:** Gun violence strongly correlates with state poverty, surges on weekends, and varies regionally by incident type.
+* **Limitations:** Observational state-level data; 2020 excluded due to missing ACS estimates.
+
+::: {.notes}
+Speaker: Aerolyn (~1 min). Summarize the three core takeaways and note that state-level observational data cannot establish causation and masks urban/rural differences.
+:::
+
+## Future Directions & Questions
+
+* **Future Work:** Multivariable regression controlling for income and education; geocoded county-level spatial modeling.
+* **Thank You! Questions?**
+
+::: {.notes}
+Speaker: Natasha (~30 sec). Highlight future modeling directions and invite questions from the class.
+:::
