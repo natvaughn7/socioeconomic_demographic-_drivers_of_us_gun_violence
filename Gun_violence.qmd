@@ -1,0 +1,1140 @@
+---
+title: "Socioeconomic and Demographic Drivers of U.S. Gun Violence (2014–2023)"
+subtitle: "A State-Level Analysis of Incident Rates, Casualties, and Domestic Violence Using Gun Violence Archive and ACS Census Data"
+author: Aerolyn Posthumus and Natasha Vaughn
+date: today
+format: 
+  html:
+    self-contained: true #includes visulizations and resources
+    embed-resources: true
+editor: visual
+execute: 
+  eval: true # evaluates code
+  echo: true # Show code
+  warning: false
+  error: true #Allows document to render even with an error in code chunk
+---
+
+Packages
+
+```{r}
+library(tidyverse)
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(skimr)
+library(flextable)
+library(maps) #map graphic
+library(plotly) #interactive plot
+library(tidycensus) #census data
+
+```
+
+census_api_key("175445ad3648bed5c6f894ccfd059f4767a3e41e", install = TRUE) aready entred but here for if needed
+
+# Data Dictionaries
+
+```{r}
+#| label: uploading the data
+gun_violence <- read_csv("gun_violence_geo.csv")
+
+url <- "https://raw.githubusercontent.com/dilernia/STA418-518/main/Data/census_data_state_2008-2024.csv"
+census_data <- read_csv(url)
+```
+
+To explore patterns in gun violence across the US alongside socioeconomic and demographic patterns, this analysis utilizes two primary data sets:
+
+1.  **Gun Violence Incident Data (`gun_violence_geo.csv`)**: Data obtained from the Gun Violence Archive and documents gun violence incidents in the USA from January 1st 2014 through December 31st 2023.
+
+- **Dimensions**: Captures 389,850 recorded incidents across 16 variables.
+
+- **Contents**: Incident-level records including timestamps (`date`), geographic identifiers (`geoid`, `state`, `city`, `county`, `latitude`, `longitude`), location context (`business_or_school`, `address`), incident details (`incident_characteristics`), and casualty/involvment counts(`number_victims_killed`, `number_victims_injured`, `number_suspects_killed`, `number_suspects_injured`, `number_suspects_arrested`)
+
+::: aside
+An in-depth description of each variable can be found in @tbl-gun-dict.
+:::
+
+```{r}
+#| label: tbl-gun-dict
+#| tbl-cap: "Data dictionary for Gun Violence Incidents Data"
+
+gun_violence_dict <- tibble(
+  Variable = names(gun_violence),
+  Type = map_chr(gun_violence, ~ class(.x)[1]),
+  Missing = map_int(gun_violence, ~sum(is.na(.x))),
+  Description = c(
+    "Geographic region ID with the first 2 digits being the state Federal   Information Processing Standard (FIPS) code 
+and the last 3 digits the county FIPS code",
+    "Gunviolencearchive.org ID for incident",
+    "Date incident occured",
+    "U.S. state where incident occurred",
+    "City where incident occured",
+    "County where incident occured",
+    "Detailed description of business or school where incident occurred (if available)",
+    "Street address or location description",
+    "Geographic latitude of incident",
+    "Geographic longitude of incident",
+    "Number of victims killed",
+    "Number of victims injured",
+    "Number of suspects killed",
+    "Number of suspects injured",
+    "Number of suspects arrested",
+    "List of incident characteristics"
+  )
+)
+
+gun_violence_dict |>
+  flextable() |>
+  theme_vanilla() |>
+  autofit()
+```
+
+2.  **State-Level U.S. Census Data (`census_data_state_2008-2024.csv`)**: Data obtained via the tidycensus R package and the United States Census website and contains estimates from the United States American Community Survey (ACS) at the state level for the years 2008 through 2024 based on an annual sample size of approximately 3.5 million addresses including data on population, income, poverty rates, and demographic characteristics, excluding the year 2020 as this data is unavailable.
+
+- **Dimensions**: 832 state-year observations across 26 variables.
+
+- **Contents**: Contains annual state-level socioeconomic and demographic information (`geoid`, `county_state`, `year`), including total `population`, `median_income`, housing costs (`median_monthly_rent_cost`, `median_monthly_home_cost`), sex proportions (`prop_female`, `prop_male`), racial/ethnic composition (`prop_white` through `prop_multi_racial`), educational attainment (`prop_highschool` through `prop_doctoral`), and `prop_poverty`.
+
+::: aside
+An in-depth description of each variable can be found in @tbl-state-dict.
+:::
+
+```{r}
+#| label: tbl-state-dict
+#| tbl-cap: "Data dictionary for State-Level Census Data"
+
+census_dict <- tibble(
+  Variable = names(census_data),
+  Type = map_chr(census_data, ~ class(.x)[1]),
+  Missing = map_int(census_data, ~sum(is.na(.x))),
+  Description = c(
+    "Geographic region ID with the first 2 digits being the state Federal Information Processing Standard (FIPS) code 
+and the last 3 digits the county FIPS code",
+    "U.S. state or territory name",
+    "Calendar year of ACS estimate (2008–2024, excluding 2020)",
+    "Total state resident population (count of individuals)",
+    "Median annual household income in U.S. dollars ($)",
+    "Median monthly gross rent cost for renters in U.S. dollars ($)",
+    "Median monthly housing costs for homeowners in U.S. dollars ($)",
+    "Proportion of state population identifying as female",
+    "Proportion of state population identifying as male",
+    "Proportion of state population identifying as White alone",
+    "Proportion of state population identifying as Black or African American alone",
+    "Proportion of state population identifying as American Indian or Alaska Native alone",
+    "Proportion of state population identifying as Asian alone",
+    "Proportion of state population identifying as Native Hawaiian or Other Pacific Islander alone",
+    "Proportion of state population identifying as some other race alone",
+    "Proportion of state population identifying as two or more races",
+    "Proportion of population aged 25+ with a regular high school diploma",
+    "Proportion of population aged 25+ with a GED or alternative credential",
+    "Proportion of population aged 25+ with some college credit, less than 1 year",
+    "Proportion of population aged 25+ with 1 or more years of college credit, no degree",
+    "Proportion of population aged 25+ holding an Associate's degree",
+    "Proportion of population aged 25+ holding a Bachelor's degree",
+    "Proportion of population aged 25+ holding a Master's degree",
+    "Proportion of population aged 25+ holding a professional school degree",
+    "Proportion of population aged 25+ holding a doctorate degree",
+    "Proportion of population aged 25+ living below the federal poverty threshold"
+  )
+  )
+
+census_dict |>
+  flextable() |>
+  theme_vanilla() |>
+  autofit()
+```
+
+
+```{r}
+gv_missing_categorical <- gun_violence |>
+  select(where(is.character)) |>
+  gg_miss_var(show_pct = TRUE) +
+  labs(
+    title = "Missingness in Categorical Variables",
+    x = "Variable",
+    y = "Percentage of missing observations",
+    caption = "Source: Gun Violence Archive, 2014–2023"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    text = element_text(size = 12)
+  )
+
+ggplotly(gv_missing_categorical)
+```
+The Gun Violence Archive dataset exhibited substantial missingness in several location-related variables. Approximately 99.8% of county values and 81.3% of business or school values were missing. The high percentage of missing county information limits the feasibility of county-level analyses using this variable directly. However, state information was available for all observations, supporting the use of state-level aggregation.
+
+Missingness in the business or school variable may reflect either unavailable information or incidents occurring outside identifiable businesses or schools. Consequently, missing values should not automatically be interpreted as indicating that an incident did not occur at one of these locations.
+
+
+```{r}
+gv_missing_numeric <- gun_violence |>
+  select(where(is.numeric)) |>
+  gg_miss_var(show_pct = TRUE) +
+  scale_y_continuous() +
+  labs(
+    title = "Missingness in Numeric Variables",
+    x = "Variable",
+    y = "Percentage of missing observations",
+    caption = "Source: Gun Violence Archive, 2014–2023"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    text = element_text(size = 12)
+  )
+ggplotly(gv_missing_numeric)
+```
+```{r}
+gun_violence |>
+  filter(is.na(latitude) | is.na(longitude)) |>
+  select(
+    incident_id,
+    state,
+    city,
+    latitude,
+    longitude
+  ) |>
+  flextable() |>
+  theme_vanilla() |>
+  autofit()
+```
+
+Missing incident characteristics may affect the classification of domestic violence incidents. In contrast, the relatively small number of missing geographic identifiers and coordinates is unlikely to substantially influence overall state-level summaries. There are two observations that are missing both latitude and longitude which are the only missing numeric variables. The potential for systematic missingness should still be considered. 
+```{r}
+gun_violence |>
+  mutate(year = as.character(year(date))) |>
+  group_by(year) |>
+  summarise(
+    county_missing = mean(is.na(county)) * 100,
+    business_missing = mean(is.na(business_or_school)) * 100,
+    characteristics_missing = 
+      mean(is.na(incident_characteristics)) * 100,
+    .groups = "drop"
+  ) |>
+  flextable() |>
+  colformat_double(
+    j = c("county_missing", "business_missing", 
+          "characteristics_missing"),
+    digits = 2,
+    suffix = "%"
+  ) |>
+  set_header_labels(
+    year = "Year",
+    county_missing = "County",
+    business_missing = "Business or School",
+    characteristics_missing = "Incident Characteristics"
+  ) |>
+  set_caption("Percentage of Missing Values by Year") |>
+  theme_vanilla() |>
+  autofit()
+```
+There dose not appear to to be a substantial pattern of missingness in the gun violence data set. The first two years of data collection have the highest rate of missingness but beyond that missingness fluctuates between 75% and 83%. 
+
+The supplied Census dataset contains no reported missing values within its included observations. However, the absence of observations for 2020 creates a gap in the coverage of the merged dataset. 
+
+
+# Data Cleaning
+
+## String Manipulation
+
+
+```{r}
+#| label: creating domestic violence variable
+
+gun_violence <- gun_violence |>
+  mutate(
+    domestic_violence = case_when(
+      is.na(incident_characteristics) ~ NA_integer_,
+      str_detect(
+        incident_characteristics,
+        regex("domestic violence", ignore_case = TRUE)
+      ) ~ 1L,
+      TRUE ~ 0L
+    )
+  )
+```
+
+Before aggregating the incident-level Gun Violence Archive records to the state-year level, a binary indicator variable (`domestic_violence`) was created to identify whether a recorded gun violence incident involved a domestic violence dispute. 
+
+In the raw `gun_violence` dataset, incident characteristics are stored as a character string within the `incident_characteristics` variable.
+
+* For example: `"Shot - Wounded/Injured Domestic Violence"`
+
+To standardize this information for statistical modeling and easier data aggregation, the `stringr` functions `string_detect()` and `str_to_lower()` were combined to find gun violence incidents that mention `"domestic violence"`. 
+
+The new `domestic_violence` variable is numeric with `1` coding for incidents reported as domestic violence disputes and `0` coding for incidents that were not reported as domestic violence disputes. Observations which previously had missing responses for `incident_characteristsics` were coded as NA. This was done as we do not know if missing values were instances of domestic violence. 
+
+```{r}
+gun_violence |>
+  count(domestic_violence) |>
+  mutate(
+    percentage = round(n / sum(n) * 100, 2)
+  ) |>
+  flextable() |>
+  theme_vanilla() |>
+  autofit()
+```
+
+
+## Date Time Functions
+
+```{r}
+#| label: creating date variables 
+
+gun_violence <- gun_violence |>
+  mutate(
+    # Extract calendar year
+    year = year(date),
+
+    # Extract calendar month
+    month = month(
+      date,
+      label = TRUE,
+      abbr = FALSE
+    ),
+
+    # Extract weekday
+    day_of_week = wday(
+      date,
+      label = TRUE,
+      abbr = FALSE,
+      week_start = 1
+    )
+    )
+```
+
+To link the incident-level `gun_violence` records with the annual state-level Census data and evaluate temporal patterns across the week, two date-time features were extracted from the `date` variable using the `lubridate` package:
+
+- **Calendar Year (`lubridate::year()`):** Extracts the `year` (2014–2023) from each incident timestamp so records can be grouped annually and matched with the corresponding state-year census data.
+
+- **Day of the Week (`lubridate::wday()`):** Extracts the full, ordered weekday name (`day_of_week`, ranging from `"Sunday"` through `"Saturday"` with `label = TRUE` and `abbr = FALSE`) to test whether specific days of the week, such as Saturdays, consistently experience higher gun violence rates across years.
+
+
+
+## Merging Data Sets
+
+```{r}
+#| label: merging gun and census data
+
+# 1. Extract state FIPS & year, then combine incidents to State-Year -
+gun_state_year_day <- gun_violence |>
+  mutate(
+    # Extract the 2-digit state FIPS code from the 5-digit county geoid
+    state_fips = str_sub(str_pad(as.character(geoid), width = 5, pad = "0"), 1, 2),
+    year = year(date)
+  ) |>
+  # Standardize state name in case geoid is missing (46 rows have NA geoid)
+  mutate(state_clean = str_trim(state)) |>
+#aggregate gun_violence by state, year, and day_of_week
+  group_by(state_clean, year, day_of_week) |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum(number_victims_injured, na.rm = TRUE),
+    total_casualties = total_victims_killed + total_victims_injured,
+    dv_incidents = sum(domestic_violence, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2. Clean state names in Census data to ensure an exact match 
+census_clean <- census_data |>
+  mutate(state_clean = str_trim(county_state))
+
+# 3. Join aggregated gun violence data with Census data 
+merged_gun_census <- gun_state_year_day |>
+  inner_join(census_clean, by = c("state_clean", "year")) |>
+  #adjust incidents by population
+  mutate(
+    incidents_per_100k = (total_incidents / population) * 100000,
+    killed_per_100k = (total_victims_killed / population) * 100000,
+    casualties_per_100k = (total_casualties / population) * 100000,
+    dv_per_100k = (dv_incidents / population) * 100000
+  )
+```
+
+To examine how socioeconomic, demographic, and temporal factors relate to gun violence across the United States, the Gun Violence Archive records were aggregated to the state, year, and day of the week level before being joined with the annual state-level Census estimates using an inner join (`dplyr::inner_join()`). Standardized state names (contained in `state_clean`) were used due to the 46 missing `geoid` values in the gun violence data alongside the calendar year (`year`), as the key variables for the join.
+
+::: aside
+**Note on Unmatched Records (`inner_join()`):** Using an inner join retains only state–year–day combinations present in both datasets (`n = 3,209`). From `gun_state_year_day` (3,564 rows), all **355 records from 2020** were dropped because the ACS Census estimates were unavailable for 2020 due to pandemic-related data collection disruptions. From `census_clean` (832 rows), 373 unmatched rows were excluded: 357 state-year records from non-overlapping Census years (**2008–2013** and **2024**) and all 16 records for **Puerto Rico**, which is not tracked in the Gun Violence Archive dataset.
+:::
+
+- **Dimensions**: 3,209 state-year-day-of-week observations across 37 variables for 51 states (all 50 US states and the District of Columbia), 9 years (2014 -2019 and 2021-2023), and 7 days of the week (Sunday through Saturday). 
+
+- **Exclusions**: Does not include any state-year data from 2020 due to lack of census data from that year. Puerto Rico was also excluded due to lack of available gun violence incident data.
+
+- **Contents**: Combines aggregated annual gun violence counts (`total_incidents`, `total_victims_killed`, `total_victims_injured`, `total_casualties`, `dv_incidents`) and population-normalized rates per 100,000 residents (`incidents_per_100k`, `killed_per_100k`, `casualties_per_100k`, `dv_per_100k`) by state, year, and day of the week. Also contains the state-year level census socioeconomic and demographic data from @tbl-state-dict.
+
+```{r}
+#| label: tbl-merged-dict
+#| tbl-cap: "Data Dictionary for State-Year-Day Level Gun Violence Incidents. Additional Demographic Proportions Retain Definitions from the State-Level Census Data Dictionary"
+
+merged_subset <- merged_gun_census |>
+  select(
+    state_clean, year, day_of_week, geoid, population,
+    total_incidents, total_victims_killed, total_victims_injured,
+    total_casualties, dv_incidents,
+    incidents_per_100k, killed_per_100k, casualties_per_100k, dv_per_100k
+  )
+
+merged_dict <- tibble(
+  Variable = names(merged_subset),
+  Type = map_chr(merged_subset, ~ class(.x)[1]),
+  Description = c(
+    "Standardized U.S. state or District of Columbia name",
+    "Calendar year of observation (2014–2019, 2021–2023)",
+    "Day of the week the incidents occurred",
+    "2-digit state Federal Information Processing Standard (FIPS) code",
+    "Total annual state resident population (count of individuals)",
+    "Total recorded gun violence incidents in the state–year–day (count)",
+    "Total victims killed in gun violence incidents in the state–year–day (count)",
+    "Total victims injured in gun violence incidents in the state–year–day (count)",
+    "Combined total victims killed and injured in the state–year–day (count)",
+    "Total gun violence incidents involving domestic violence in the state–year–day (count)",
+    "Population-adjusted gun violence incidents per 100,000 residents",
+    "Population-adjusted gun violence fatalities per 100,000 residents",
+    "Population-adjusted total gun violence casualties (killed + injured) per 100,000 residents",
+    "Population-adjusted domestic violence gun incidents per 100,000 residents"
+  )
+)
+
+merged_dict |>
+  flextable() |>
+  theme_vanilla() |>
+  autofit()
+```
+
+
+# Exploratory Data Analysis
+
+
+## Tables of Summary Statistics
+```{r}
+#| label: tbl-state-rates
+#| tbl-cap: "Ten geographic areas with the highest pooled annual gun violence incident rates."
+
+merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    .groups = "drop"
+  ) |>
+
+  group_by(state_clean) |>
+  summarise(
+    incident_rate =
+      sum(total_incidents) / sum(population) * 100000,
+
+    dv_rate =
+      sum(dv_incidents) / sum(population) * 100000,
+
+    .groups = "drop"
+  ) |>
+
+  arrange(desc(incident_rate)) |>
+  slice_head(n = 10) |>
+
+  flextable() |>
+  set_header_labels(
+    state_clean = "State",
+    incident_rate = "Annual Gun Violence Rate",
+    dv_rate = "Annual Domestic Violence-Related Rate"
+  ) |>
+  colformat_double(digits = 2) |>
+  add_footer_lines(
+    "Rates are expressed per 100,000 residents per year."
+  ) |>
+  theme_vanilla() |>
+  autofit()
+```
+
+```{r}
+#| label: tbl-weekday-summary
+#| tbl-cap: "Population-adjusted daily gun violence incident rates by day of the week."
+
+merged_gun_census |>
+  # Calculate number of occurrences of each weekday
+  left_join(
+    tibble(
+      date = seq(
+        as.Date("2014-01-01"),
+        as.Date("2023-12-31"),
+        by = "day"
+      )
+    ) |>
+      mutate(
+        year = year(date),
+        day_of_week = wday(
+          date,
+          label = TRUE,
+          abbr = FALSE,
+          week_start = 1
+        )
+      ) |>
+      count(year, day_of_week, name = "number_of_days"),
+
+    by = c("year", "day_of_week")
+  ) |>
+  group_by(day_of_week) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    person_days = sum(population * number_of_days),
+    daily_incident_rate =
+      total_incidents / person_days * 100000,
+    .groups = "drop"
+  ) |>
+ select(
+    day_of_week,
+    total_incidents,
+    daily_incident_rate
+  ) |>
+ flextable() |>
+  set_header_labels(
+    day_of_week = "Day of the Week",
+    total_incidents = "Total Incidents",
+    daily_incident_rate = "Daily Gun Violence Rate"
+  ) |>
+  colformat_double(
+    j = "daily_incident_rate",
+    digits = 3
+  ) |>
+  add_footer_lines(
+    "Rates are expressed per 100,000 person-days."
+  ) |>
+  theme_vanilla() |>
+  autofit()
+```
+
+
+
+```{r}
+#| label: tbl-poverty-summary
+#| tbl-cap: "Summary of annual gun violence rates by relative state-level poverty category."
+merged_gun_census |>
+
+  # Aggregate to state-year level
+  group_by(state_clean, year) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    prop_poverty = first(prop_poverty),
+    .groups = "drop"
+  ) |>
+
+  # Calculate annual rates
+  mutate(
+    incident_rate = 
+      total_incidents / population * 100000,
+
+    dv_rate =
+      dv_incidents / population * 100000
+  ) |>
+
+  # Create poverty quartiles within each year
+  group_by(year) |>
+  mutate(
+    poverty_group = ntile(prop_poverty, 4),
+
+    poverty_group = factor(
+      poverty_group,
+      levels = 1:4,
+      labels = c(
+        "Lowest Poverty",
+        "Lower-Middle Poverty",
+        "Upper-Middle Poverty",
+        "Highest Poverty"
+      ))) |>
+  ungroup() |>
+
+  # Calculate summary statistics
+  group_by(poverty_group) |>
+  summarise(
+    n = n(),
+    mean_poverty = mean(prop_poverty) * 100,
+    mean_incident_rate = mean(incident_rate),
+    sd_incident_rate = sd(incident_rate),
+    mean_dv_rate = mean(dv_rate),
+    sd_dv_rate = sd(dv_rate),
+    .groups = "drop"
+  ) |>
+
+  flextable() |>
+  set_header_labels(
+    poverty_group = "Poverty Category",
+    n = "State-Year Observations",
+    mean_poverty = "Mean Poverty (%)",
+    mean_incident_rate = "Mean Gun Violence Rate",
+    sd_incident_rate = "SD Gun Violence Rate",
+    mean_dv_rate = "Mean DV-Related Rate",
+    sd_dv_rate = "SD DV-Related Rate"
+  ) |>
+  colformat_double(digits = 2) |>
+  add_footer_lines(values = c(
+    "Rates are expressed per 100,000 residents per year.",
+    "Poverty categories represent relative quartiles within each year."
+  )) |>
+  theme_vanilla() |>
+  autofit()
+```
+The table demonstrates a positive association between state-level poverty and both overall gun violence and domestic violence-related gun incidents. 
+States were categorized into four poverty groups based on the proportion of their population living below the poverty threshold. Poverty categories were determined by ranking states according to their poverty rates within each year and dividing them into four approximately equal-sized groups. These categories represent relative differences in state-level poverty rates rather than official poverty classifications. A state's poverty category may change from year to year. 
+As the mean poverty percentage increases, the mean annual rate of gun violence consistently increases. States in the highest poverty category experienced an average of 19.90 gun violence incidents per 100,000 residents annually, compared to 8.10 in the lowest poverty category, approximately 2.46 times the rate.
+A similar pattern is observed for domestic violence-related gun incidents. The mean annual rate increased from 0.46 incidents per 100,000 residents in the lowest poverty category to 1.33 in the highest poverty category, approximately 2.89 times the rate.
+Additionally, the standard deviations increase across poverty categories for both outcomes, indicating greater variability in gun violence rates among state-year observations with higher relative poverty levels.
+Overall, these findings suggest that higher state-level poverty is associated with higher rates of both overall and domestic violence-related gun incidents. However, these descriptive results do not establish statistical significance or causation. Further analysis is necessary to determine whether these relationships remain after accounting for other socioeconomic and demographic factors.
+
+## Data Visualizations
+
+```{r}
+merged_gun_census |>
+  left_join(
+    tibble(
+      date = seq(
+        as.Date("2014-01-01"),
+        as.Date("2023-12-31"),
+        by = "day"
+      )
+    ) |>
+      mutate(
+        year = year(date),
+        day_of_week = wday(
+          date,
+          label = TRUE,
+          abbr = FALSE,
+          week_start = 1
+        )
+      ) |>
+      count(year, day_of_week, name = "number_of_days"),
+    by = c("year", "day_of_week")
+  ) |>
+
+  group_by(day_of_week) |>
+  summarise(
+    daily_incident_rate =
+      sum(total_incidents) /
+      sum(population * number_of_days) * 100000,
+    .groups = "drop"
+  ) |>
+
+  mutate(
+    day_type = if_else(
+      day_of_week %in% c("Saturday", "Sunday"),
+      "Weekend",
+      "Weekday"
+    )
+  ) |>
+
+  ggplot(aes(
+    x = day_of_week,
+    y = daily_incident_rate,
+    fill = day_type
+  )) +
+  geom_col(width = 0.8) +
+  scale_fill_manual(
+    values = c(
+      "Weekday" = "#0072B2",
+      "Weekend" = "#D55E00"
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    title = "Gun Violence by Day of the Week",
+    subtitle = "Population-adjusted daily incident rates",
+    x = "Day of the week",
+    y = "Incidents per 100,000 person-days",
+    fill = NULL,
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2014–2019 and 2021–2023."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    legend.position = "bottom"
+  )
+```
+
+```{r}
+merged_gun_census |>
+  left_join(
+    tibble(
+      date = seq(
+        as.Date("2014-01-01"),
+        as.Date("2023-12-31"),
+        by = "day"
+      )
+    ) |>
+      mutate(
+        year = year(date),
+        day_of_week = wday(
+          date,
+          label = TRUE,
+          abbr = FALSE,
+          week_start = 1
+        )
+      ) |>
+      count(year, day_of_week, name = "number_of_days"),
+    by = c("year", "day_of_week")
+  ) |>
+
+  group_by(day_of_week) |>
+  summarise(
+    daily_dv_rate =
+      sum(dv_incidents) /
+      sum(population * number_of_days) * 100000,
+    .groups = "drop"
+  ) |>
+
+  ggplot(aes(
+    x = day_of_week,
+    y = daily_dv_rate,
+    group = 1
+  )) +
+  geom_line(
+    color = "#009E73",
+    linewidth = 1.2
+  ) +
+  geom_point(
+    color = "#009E73",
+    size = 3
+  ) +
+  scale_y_continuous(
+    limits = c(0, NA),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    title = "Domestic Violence-Related Gun Incidents",
+    subtitle = "Daily incident rates by day of the week",
+    x = "Day of the week",
+    y = "Incidents per 100,000 person-days",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2014–2019 and 2021–2023."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1)
+  )
+```
+
+```{r}
+merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    prop_poverty = first(prop_poverty),
+    .groups = "drop"
+  ) |>
+
+  mutate(
+    incident_rate =
+      total_incidents / population * 100000,
+
+    dv_rate =
+      dv_incidents / population * 100000
+  ) |>
+
+  pivot_longer(
+    cols = c(incident_rate, dv_rate),
+    names_to = "incident_type",
+    values_to = "rate"
+  ) |>
+
+  mutate(
+    incident_type = recode(
+      incident_type,
+      incident_rate = "Overall Gun Violence",
+      dv_rate = "Domestic Violence-Related"
+    )
+  ) |>
+
+  ggplot(aes(
+    x = prop_poverty * 100,
+    y = rate,
+    color = incident_type
+  )) +
+  geom_point(
+    alpha = 0.3,
+    size = 2
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "#D55E00"
+  ) +
+  facet_wrap(
+    ~ incident_type,
+    scales = "free_y"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Overall Gun Violence" = "#0072B2",
+      "Domestic Violence-Related" = "#009E73"
+    )
+  ) +
+  labs(
+    title = "Poverty and Gun Violence Incident Rates",
+    x = "Population below the poverty threshold (%)",
+    y = "Annual incidents per 100,000 residents",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2014–2019 and 2021–2023.",
+      "\nPanels use different vertical scales."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    strip.text = element_text(face = "bold"),
+    legend.position = "none"
+  )
+```
+
+```{r}
+merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    prop_poverty = first(prop_poverty),
+    .groups = "drop"
+  ) |>
+
+  mutate(
+    dv_rate =
+      dv_incidents / population * 100000
+  ) |>
+
+  group_by(year) |>
+  mutate(
+    poverty_group = ntile(prop_poverty, 4),
+
+    poverty_group = factor(
+      poverty_group,
+      levels = 1:4,
+      labels = c(
+        "Lowest Poverty",
+        "Lower-Middle Poverty",
+        "Upper-Middle Poverty",
+        "Highest Poverty"
+      )
+    )
+  ) |>
+  ungroup() |>
+
+  ggplot(aes(
+    x = poverty_group,
+    y = dv_rate,
+    fill = poverty_group
+  )) +
+  geom_boxplot(
+    alpha = 0.8,
+    outlier.alpha = 0.5
+  ) +
+  scale_fill_viridis_d(end = 0.9) +
+  labs(
+    title = "Domestic Violence-Related Gun Incidents by Poverty",
+    subtitle = "State-year observations grouped by annual poverty quartiles",
+    x = "Poverty category",
+    y = "Annual incidents per 100,000 residents",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2014–2019 and 2021–2023."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "none",
+    axis.text.x = element_text(angle = 25, hjust = 1)
+  )
+```
+
+```{r}
+dis_anual_gv_incident <- merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    population = first(population),
+    .groups = "drop"
+  ) |>
+
+  mutate(
+    incident_rate =
+      total_incidents / population * 100000,
+
+    mean_rate = mean(incident_rate),
+    median_rate = median(incident_rate)
+  ) |>
+
+  ggplot(aes(x = incident_rate)) +
+  geom_histogram(
+    bins = 30,
+    fill = "#56B4E9",
+    color = "white"
+  ) +
+  geom_vline(
+    aes(
+      xintercept = mean_rate,
+      color = "Mean"
+    ),
+    linewidth = 1
+  ) +
+  geom_vline(
+    aes(
+      xintercept = median_rate,
+      color = "Median"
+    ),
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Mean" = "#D55E00",
+      "Median" = "#009E73"
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    title = "Distribution of Annual Gun Violence Rates",
+    subtitle = "State-level annual observations",
+    x = "Annual incidents per 100,000 residents",
+    y = "Number of state-year observations",
+    color = NULL,
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2014–2019 and 2021–2023."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+ggplotly(dis_anual_gv_incident)
+```
+
+
+```{r}
+merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    prop_poverty = first(prop_poverty),
+    .groups = "drop"
+  ) |>
+
+  group_by(year) |>
+  mutate(
+    poverty_group = ntile(prop_poverty, 4),
+
+    poverty_group = factor(
+      poverty_group,
+      levels = 1:4,
+      labels = c(
+        "Lowest Poverty",
+        "Lower-Middle Poverty",
+        "Upper-Middle Poverty",
+        "Highest Poverty"
+      )
+    )
+  ) |>
+  ungroup() |>
+
+  group_by(year, poverty_group) |>
+  summarise(
+    dv_rate =
+      sum(dv_incidents) / sum(population) * 100000,
+    .groups = "drop"
+  ) |>
+
+  # Insert missing 2020 observations
+  complete(
+    year = 2014:2023,
+    poverty_group
+  ) |>
+
+  ggplot(aes(
+    x = year,
+    y = dv_rate,
+    color = poverty_group,
+    group = poverty_group
+  )) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_viridis_d(end = 0.85) +
+  scale_x_continuous(
+    breaks = 2014:2023
+  ) +
+  labs(
+    title = "Domestic Violence-Related Gun Incidents Over Time",
+    subtitle = "Annual rates by relative poverty category",
+    x = "Year",
+    y = "Annual incidents per 100,000 residents",
+    color = "Poverty Category",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2020 excluded due to unavailable matched Census data."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+
+The package maps was used to create this graphical display.
+
+```{r}
+us_map <- map_data("state")
+
+violence_per_pop <- merged_gun_census |>
+  # Aggregate across days of the week
+  group_by(state_clean, year) |>
+  summarise(
+    total_incidents = sum(total_incidents),
+    population = first(population),
+    .groups = "drop"
+  ) |>
+
+  # Aggregate across years
+  group_by(state_clean) |>
+  summarise(
+    incident_rate =
+      sum(total_incidents) / sum(population) * 100000,
+    .groups = "drop"
+  ) |>
+
+  # Standardize state names to match map data
+  mutate(state = str_to_lower(state_clean)) |>
+
+  # Merge with geographic boundaries
+  right_join(us_map, by = c("state" = "region")) |>
+  arrange(order) |>
+
+  # Create map
+  ggplot(
+    aes(
+      x = long,
+      y = lat,
+      group = group,
+      fill = incident_rate
+    )
+  ) +
+  geom_polygon(
+    color = "white",
+    linewidth = 0.3
+  ) +
+scale_fill_gradient(
+  low = "#fee5d9",
+  high = "#a50f15",
+  limits = c(0, 35),
+  breaks = seq(0, 35, by = 10),
+  oob = scales::squish,
+  na.value = "grey90"
+) +
+  coord_fixed(1.3) +
+  labs(
+    title = "Population-Adjusted Gun Violence by State",
+    subtitle = "2014–2019 and 2021–2023",
+    fill = "Annual incidents\nper 100,000 residents",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2020 excluded due to unavailable Census data."
+    )
+  ) +
+  theme_void() +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(face = "bold")
+  )
+
+ggplotly(violence_per_pop)
+```
+In this map visualization hawii and Alaska are dropped from the visualization.  
+
+```{r}
+domestic_violence_map <- merged_gun_census |>
+  group_by(state_clean, year) |>
+  summarise(
+    dv_incidents = sum(dv_incidents),
+    population = first(population),
+    .groups = "drop"
+  ) |>
+
+  group_by(state_clean) |>
+  summarise(
+    dv_rate = 
+      sum(dv_incidents) / sum(population) * 100000,
+    .groups = "drop"
+  ) |>
+
+  mutate(state = str_to_lower(state_clean)) |>
+  right_join(us_map, by = c("state" = "region")) |>
+  arrange(order) |>
+
+  ggplot(aes(
+    x = long,
+    y = lat,
+    group = group,
+    fill = dv_rate
+  )) +
+  geom_polygon(
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_gradient(
+    low = "#E4D5F0",
+    high = "#562285",
+    na.value = "grey90"
+  ) +
+  coord_fixed(1.3) +
+  labs(
+    title = "Domestic Violence-Related Gun Incidents by State",
+    subtitle = "Contiguous United States, 2014–2019 and 2021–2023",
+    fill = "Annual incidents\nper 100,000 residents",
+    caption = paste(
+      "Sources: Gun Violence Archive and U.S. Census Bureau.",
+      "\n2020 excluded due to unavailable matched Census data."
+    )
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "right",
+    plot.caption = element_text(hjust = 0)
+  )
+
+ggplotly(domestic_violence_map)
+```
+
+::: aside
+The color purple was chosen for this display as purple is the awareness color for domestic violence. 
+:::
+
+# Permutation or Randomization Tests
+
+
+# Conclusions and Main Takeaways
+
+
+# Group Member Contributions
+
